@@ -170,7 +170,7 @@ export default function RegistrationForm() {
 
   function validateDetails(): Errors {
     const e: Errors = {}
-    if (fullName.trim().split(/\s+/).filter(Boolean).length < 2 || fullName.trim().length < 3) e.fullName = form.errors.fullName
+    if (fullName.trim().length < 2) e.fullName = form.errors.fullName
     if (!EMAIL_RE.test(email.trim())) e.email = form.errors.email
     if (!normaliseNgPhone(phone)) e.phone = form.errors.phone
     if (!consent) e.consent = form.errors.consent
@@ -214,7 +214,7 @@ export default function RegistrationForm() {
 
   function isAnswered(q: Question, a: Answers): boolean {
     const v = a[q.key]
-    if (q.type === 'text') return typeof v === 'string' && v.trim().length >= 3
+    if (q.type === 'text') return q.optional ? true : typeof v === 'string' && v.trim().length >= 3
     return q.multi ? Array.isArray(v) && v.length > 0 : typeof v === 'string' && v !== ''
   }
 
@@ -234,8 +234,12 @@ export default function RegistrationForm() {
       return
     }
 
+    // Skipped optional text questions are sent as an empty string, never left out.
+    const sent: Answers = { ...finalAnswers }
+    for (const q of questions) if (q.type === 'text' && typeof sent[q.key] !== 'string') sent[q.key] = ''
+
     const answersText = questions.map((q) => {
-      const a = finalAnswers[q.key]
+      const a = sent[q.key]
       if (q.type === 'text') return { question: q.label, answer: String(a ?? '').trim() }
       const values = Array.isArray(a) ? a : [a]
       return {
@@ -253,7 +257,7 @@ export default function RegistrationForm() {
       email: email.trim().toLowerCase(),
       phone: normaliseNgPhone(phone),
       consent: true,
-      answers: finalAnswers,
+      answers: sent,
       answers_text: answersText,
       page_url: window.location.href,
       referrer: document.referrer || undefined,
@@ -472,6 +476,9 @@ export default function RegistrationForm() {
               {question.label}
             </h3>
             {question.multi && <p className="mt-1 text-sm text-slate-600">{form.step2.multiHint}</p>}
+            {question.type === 'text' && question.optional && (
+              <p className="mt-1 text-sm text-slate-600">{form.step2.optionalHint}</p>
+            )}
             {question.note && (
               <p className="mt-3 rounded-lg border-l-4 border-accent bg-accent/5 px-3 py-2 text-sm leading-relaxed">{question.note}</p>
             )}
