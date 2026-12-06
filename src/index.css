@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@theme {
+  /* Evijet flyer palette: navy, burnt red, cream. */
+  --color-ink: #0f3a5f;
+  --color-ink-soft: #1e5a8a;
+  --color-accent: #c8401f;
+  --color-accent-dark: #a93418;
+  --color-paper: #f8f3ea;
+  --font-display: Georgia, 'Times New Roman', serif;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+
+/* Form screens: slide and fade in, CSS only. Direction comes from the class. */
+@keyframes screen-in-fwd {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes screen-in-back {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.screen-fwd {
+  animation: screen-in-fwd 180ms ease-out both;
+}
+
+.screen-back {
+  animation: screen-in-back 180ms ease-out both;
+}
+
+.progress-fill {
+  transition: width 200ms ease-out;
+}
+
+@keyframes wt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spinner {
+  animation: wt-spin 800ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screen-fwd,
+  .screen-back {
+    animation: none;
+  }
+  .progress-fill {
+    transition: none;
+  }
+  .spinner {
+    animation-duration: 2400ms;
+  }
+}
+
+/* Honeypot: off screen, not display none, so simple bots still see it. */
+.hp-field {
+  position: absolute;
+  left: -10000px;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
