@@ -84,12 +84,13 @@ export const form = {
   },
   step2: {
     multiHint: 'Select all that apply',
+    optionalHint: 'Optional. You can leave this blank and continue.',
     back: 'Back',
     submit: 'Reserve my spot',
     submitting: 'Reserving your spot...',
   },
   errors: {
-    fullName: 'Enter your full name',
+    fullName: 'Enter your name',
     email: 'Enter a valid email address',
     phone: 'Enter a valid Nigerian phone number, for example 0803 000 0000',
     consent: 'Tick this box to continue',
@@ -112,6 +113,8 @@ export type Question = {
   // 'text' is a short written answer. Everything else is a choice question.
   type?: 'text'
   placeholder?: string
+  // Optional questions can be skipped. Only used for text questions.
+  optional?: boolean
   // Shown under the question. Used for the fee notice.
   note?: string
   options: { value: string; label: string }[]
@@ -135,7 +138,8 @@ export const questions: Question[] = [
     label: 'What strategy do you use to trade during the festive season?',
     multi: false,
     type: 'text',
-    placeholder: 'e.g. Range trading on EUR/USD',
+    optional: true,
+    placeholder: 'e.g. Range trading on EUR/USD (optional)',
     options: [],
   },
   {
