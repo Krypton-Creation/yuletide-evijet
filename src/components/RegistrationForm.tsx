@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { EXCLUSIVE_OPTION, SOURCE_TAG, event, form, questions, type Question } from '../config'
 import { WHATSAPP_URL } from '../lib/env'
 import { normaliseNgPhone } from '../lib/phone'
@@ -8,20 +8,12 @@ import { submitRegistration } from '../lib/submit'
 type Status = 'idle' | 'submitting' | 'error' | 'qualified' | 'not_qualified'
 type Answers = Record<string, string | string[]>
 type Errors = Record<string, string>
-type Direction = 'fwd' | 'back' | null
 
-// A person cannot fill every screen faster than this. Faster submits are treated as bots.
-const MIN_FILL_MS = 5000
+// Bots submit in milliseconds. Real people with autofill still need a few seconds.
+const MIN_FILL_MS = 2500
 // Honeypot name chosen so browser autofill has nothing to match it against.
 const HONEYPOT_NAME = 'qx_ref_zeta'
 const REDIRECT_DELAY_MS = 500
-// Pause after a single choice tap so the person sees the selection land.
-const AUTO_ADVANCE_MS = 250
-// Screen 0 is "Your details", screens 1 to 6 are the questions.
-const TOTAL_SCREENS = questions.length + 1
-const LAST_SCREEN = questions.length
-// History state key, so the browser back button moves one screen at a time.
-const HISTORY_KEY = 'wtScreen'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
@@ -48,24 +40,21 @@ function trackingParams(): Record<string, string> {
   return out
 }
 
-function historyScreen(state: unknown): number {
-  const value = state && typeof state === 'object' ? (state as Record<string, unknown>)[HISTORY_KEY] : undefined
-  return typeof value === 'number' ? value : 0
-}
-
-function prefersReducedMotion(): boolean {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
-}
-
 const inputClass =
   'mt-1 block w-full min-h-12 rounded-lg border border-slate-300 bg-white px-3 text-base text-ink placeholder:text-slate-400 focus:border-ink focus:outline-none focus:ring-2 focus:ring-accent'
 
 const primaryButton =
   'flex min-h-12 w-full items-center justify-center rounded-lg bg-accent px-6 text-base font-bold text-white hover:bg-accent-dark focus:outline-none focus-visible:ring-4 focus-visible:ring-ink/30 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600'
 
+const errorClass = 'mt-1 text-sm font-medium text-red-700'
+
+function isAnswered(q: Question, a: Answers): boolean {
+  const v = a[q.key]
+  if (q.type === 'text') return q.optional ? true : typeof v === 'string' && v.trim().length >= 3
+  return q.multi ? Array.isArray(v) && v.length > 0 : typeof v === 'string' && v !== ''
+}
+
 export default function RegistrationForm() {
-  const [screen, setScreen] = useState(0)
-  const [direction, setDirection] = useState<Direction>(null)
   const [status, setStatus] = useState<Status>('idle')
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
@@ -79,14 +68,8 @@ export default function RegistrationForm() {
   const startedAt = useRef(0)
   const submissionId = useRef('')
   const cardRef = useRef<HTMLDivElement>(null)
-  const screenHeadingRef = useRef<HTMLHeadingElement>(null)
-  const advanceTimer = useRef<number | undefined>(undefined)
-  // Furthest screen the person has legitimately reached. Browser forward cannot jump past it.
-  const furthest = useRef(0)
   const statusRef = useRef<Status>('idle')
   statusRef.current = status
-  const screenRef = useRef(0)
-  screenRef.current = screen
 
   const nameRef = useRef<HTMLInputElement>(null)
   const emailRef = useRef<HTMLInputElement>(null)
@@ -104,101 +87,11 @@ export default function RegistrationForm() {
     if (phoneRef.current?.value) setPhone(phoneRef.current.value)
     if (consentRef.current?.checked) setConsent(true)
     if (honeypotRef.current?.value) setHoneypot(honeypotRef.current.value)
-    // A reload can leave a screen number in history. Start clean on screen 0.
-    if (historyScreen(window.history.state) !== 0) window.history.replaceState(null, '')
   }, [])
 
-  // Browser back and forward move one screen at a time.
-  useEffect(() => {
-    function onPop(e: PopStateEvent) {
-      window.clearTimeout(advanceTimer.current)
-      const target = historyScreen(e.state)
-      const current = statusRef.current
-      if (current === 'submitting') {
-        // Hold the person on the last screen until the webhook answers (15 seconds at most).
-        window.history.pushState({ [HISTORY_KEY]: LAST_SCREEN }, '')
-        return
-      }
-      if (current === 'qualified' || current === 'not_qualified') {
-        // Finished. Skip the remaining question entries and the landing entry,
-        // so a single back press leaves the page instead of replaying the questions.
-        if (target > 0) window.history.go(-(target + 1))
-        return
-      }
-      const next = Math.min(target, furthest.current)
-      setDirection(next < screenRef.current ? 'back' : 'fwd')
-      setScreen(next)
-      if (current === 'error') setStatus('idle')
-    }
-    window.addEventListener('popstate', onPop)
-    return () => window.removeEventListener('popstate', onPop)
-  }, [])
-
-  // After a screen change: focus the new heading for screen readers and keep the card in view.
-  useEffect(() => {
-    if (direction === null) return
-    screenHeadingRef.current?.focus({ preventScroll: true })
-    const card = cardRef.current
-    if (!card) return
-    const rect = card.getBoundingClientRect()
-    if (rect.top < 0 || rect.bottom > window.innerHeight) {
-      card.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
-    }
-  }, [screen, direction])
-
-  useEffect(() => () => window.clearTimeout(advanceTimer.current), [])
-
-  const goTo = useCallback((next: number) => {
-    furthest.current = Math.max(furthest.current, next)
-    setDirection('fwd')
-    setScreen(next)
-    window.history.pushState({ [HISTORY_KEY]: next }, '')
-  }, [])
-
-  function goBack() {
-    if (status === 'submitting') return
-    window.clearTimeout(advanceTimer.current)
-    // Let popstate do the work so the on screen Back and the browser back stay in step.
-    window.history.back()
-  }
-
-  // Keep the card height when it swaps to a result panel, so nothing below it jumps.
-  function finish(next: 'qualified' | 'not_qualified') {
-    if (cardRef.current) setLockedHeight(cardRef.current.offsetHeight)
-    setStatus(next)
-  }
-
-  function validateDetails(): Errors {
-    const e: Errors = {}
-    if (fullName.trim().length < 2) e.fullName = form.errors.fullName
-    if (!EMAIL_RE.test(email.trim())) e.email = form.errors.email
-    if (!normaliseNgPhone(phone)) e.phone = form.errors.phone
-    if (!consent) e.consent = form.errors.consent
-    return e
-  }
-
-  function handleDetails(ev: FormEvent) {
-    ev.preventDefault()
-    const e = validateDetails()
-    setErrors(e)
-    const first = Object.keys(e)[0]
-    if (first) {
-      window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus())
-      return
-    }
-    goTo(1)
-  }
-
-  function chooseSingle(q: Question, value: string, screenIndex: number) {
-    if (status === 'submitting') return
-    const next = { ...answers, [q.key]: value }
-    setAnswers(next)
-    if (status === 'error') setStatus('idle')
-    window.clearTimeout(advanceTimer.current)
-    advanceTimer.current = window.setTimeout(() => {
-      if (screenIndex === LAST_SCREEN) void submit(next)
-      else goTo(screenIndex + 1)
-    }, AUTO_ADVANCE_MS)
+  function setSingle(key: string, value: string) {
+    setAnswers((prev) => ({ ...prev, [key]: value }))
+    setErrors((prev) => ({ ...prev, [`q_${key}`]: '' }))
   }
 
   function toggleMulti(key: string, value: string) {
@@ -210,21 +103,34 @@ export default function RegistrationForm() {
       else next = [...current.filter((v) => v !== EXCLUSIVE_OPTION), value]
       return { ...prev, [key]: next }
     })
+    setErrors((prev) => ({ ...prev, [`q_${key}`]: '' }))
   }
 
-  function isAnswered(q: Question, a: Answers): boolean {
-    const v = a[q.key]
-    if (q.type === 'text') return q.optional ? true : typeof v === 'string' && v.trim().length >= 3
-    return q.multi ? Array.isArray(v) && v.length > 0 : typeof v === 'string' && v !== ''
+  function validate(): Errors {
+    const e: Errors = {}
+    if (fullName.trim().length < 2) e.fullName = form.errors.fullName
+    if (!EMAIL_RE.test(email.trim())) e.email = form.errors.email
+    if (!normaliseNgPhone(phone)) e.phone = form.errors.phone
+    for (const q of questions) if (!isAnswered(q, answers)) e[`q_${q.key}`] = form.errors.choice
+    if (!consent) e.consent = form.errors.consent
+    return e
   }
 
-  async function submit(finalAnswers: Answers) {
+  // Keep the card height when it swaps to a result panel, so nothing below it jumps.
+  function finish(next: 'qualified' | 'not_qualified') {
+    if (cardRef.current) setLockedHeight(cardRef.current.offsetHeight)
+    setStatus(next)
+  }
+
+  async function handleSubmit(ev: FormEvent) {
+    ev.preventDefault()
     if (statusRef.current === 'submitting') return
-    // Every question must be answered. Send the person to the first gap if not.
-    const gap = questions.findIndex((q) => !isAnswered(q, finalAnswers))
-    if (gap !== -1) {
-      setDirection('back')
-      setScreen(gap + 1)
+
+    const e = validate()
+    setErrors(e)
+    const first = Object.keys(e).find((k) => e[k])
+    if (first) {
+      window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus())
       return
     }
 
@@ -235,7 +141,7 @@ export default function RegistrationForm() {
     }
 
     // Skipped optional text questions are sent as an empty string, never left out.
-    const sent: Answers = { ...finalAnswers }
+    const sent: Answers = { ...answers }
     for (const q of questions) if (q.type === 'text' && typeof sent[q.key] !== 'string') sent[q.key] = ''
 
     const answersText = questions.map((q) => {
@@ -281,8 +187,7 @@ export default function RegistrationForm() {
     }
   }
 
-  const cardClass =
-    'relative scroll-mt-4 overflow-hidden rounded-2xl bg-white p-4 text-ink shadow-lg sm:p-7'
+  const cardClass = 'relative scroll-mt-4 overflow-hidden rounded-2xl bg-white p-4 text-ink shadow-lg sm:p-7'
 
   if (status === 'qualified' || status === 'not_qualified') {
     return (
@@ -290,7 +195,7 @@ export default function RegistrationForm() {
         <div role="status" aria-live="polite">
           {status === 'qualified' ? (
             <>
-              <h2 className="text-2xl font-extrabold">{form.qualified.heading}</h2>
+              <h2 className="font-display text-2xl font-bold">{form.qualified.heading}</h2>
               <p className="mt-3 leading-relaxed text-slate-700">{form.qualified.body}</p>
               <a
                 href={WHATSAPP_URL}
@@ -308,278 +213,181 @@ export default function RegistrationForm() {
   }
 
   const submitting = status === 'submitting'
-  const question = screen > 0 ? questions[screen - 1] : null
-  const progressLabel = question ? form.questionLabel(screen, questions.length) : form.step1.title
-  const progress = ((screen + 1) / TOTAL_SCREENS) * 100
-  const animClass = direction === 'fwd' ? 'screen-fwd' : direction === 'back' ? 'screen-back' : ''
 
   return (
-    <div ref={cardRef} className={`${cardClass} min-h-[34rem] sm:min-h-[36rem]`} aria-busy={submitting}>
+    <div ref={cardRef} id="hero-form" className={cardClass} aria-busy={submitting}>
       <h2 className="font-display text-xl font-bold sm:text-2xl">{form.heading}</h2>
 
-      <div className="mt-2">
-        <div className="flex min-h-11 items-center justify-between gap-3">
-          <p className="text-sm font-semibold text-slate-600" aria-live="polite">
-            {progressLabel}
-          </p>
-          {screen > 0 && (
-            <button
-              type="button"
-              onClick={goBack}
-              disabled={submitting}
-              className="-mr-2 min-h-11 rounded-lg px-3 text-sm font-semibold text-ink underline underline-offset-2 disabled:opacity-50"
-            >
-              {form.step2.back}
-            </button>
+      <form noValidate onSubmit={handleSubmit} className="mt-4 space-y-4">
+        <div>
+          <label htmlFor="fullName" className="block font-semibold">
+            {form.step1.fullName.label}
+          </label>
+          <input
+            ref={nameRef}
+            id="fullName"
+            data-field="fullName"
+            name="name"
+            autoComplete="name"
+            className={inputClass}
+            placeholder={form.step1.fullName.placeholder}
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            aria-invalid={!!errors.fullName}
+            aria-describedby={errors.fullName ? 'fullName-error' : undefined}
+          />
+          {errors.fullName && <p id="fullName-error" className={errorClass}>{errors.fullName}</p>}
+        </div>
+
+        <div>
+          <label htmlFor="email" className="block font-semibold">
+            {form.step1.email.label}
+          </label>
+          <input
+            ref={emailRef}
+            id="email"
+            data-field="email"
+            name="email"
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            className={inputClass}
+            placeholder={form.step1.email.placeholder}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            aria-invalid={!!errors.email}
+            aria-describedby={errors.email ? 'email-error' : undefined}
+          />
+          {errors.email && <p id="email-error" className={errorClass}>{errors.email}</p>}
+        </div>
+
+        <div>
+          <label htmlFor="phone" className="block font-semibold">
+            {form.step1.phone.label}
+          </label>
+          <input
+            ref={phoneRef}
+            id="phone"
+            data-field="phone"
+            name="tel"
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel"
+            className={inputClass}
+            placeholder={form.step1.phone.placeholder}
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            aria-invalid={!!errors.phone}
+            aria-describedby={errors.phone ? 'phone-error' : 'phone-hint'}
+          />
+          {errors.phone ? (
+            <p id="phone-error" className={errorClass}>{errors.phone}</p>
+          ) : (
+            <p id="phone-hint" className="mt-1 text-sm text-slate-500">{form.step1.phone.hint}</p>
           )}
         </div>
-        <div
-          className="h-1.5 overflow-hidden rounded-full bg-slate-200"
-          role="progressbar"
-          aria-label={progressLabel}
-          aria-valuemin={1}
-          aria-valuemax={TOTAL_SCREENS}
-          aria-valuenow={screen + 1}
-        >
-          <div className="progress-fill h-full rounded-full bg-accent" style={{ width: `${progress}%` }} />
+
+        <div className="hp-field" aria-hidden="true">
+          <label htmlFor={HONEYPOT_NAME}>Leave this field empty</label>
+          <input
+            ref={honeypotRef}
+            id={HONEYPOT_NAME}
+            name={HONEYPOT_NAME}
+            type="text"
+            tabIndex={-1}
+            autoComplete="off"
+            value={honeypot}
+            onChange={(e) => setHoneypot(e.target.value)}
+          />
         </div>
-      </div>
 
-      <div key={screen} className={`mt-4 ${animClass}`}>
-        {screen === 0 ? (
-          <form noValidate onSubmit={handleDetails} className="space-y-3 sm:space-y-4">
-            <h3 ref={screenHeadingRef} tabIndex={-1} className="sr-only">
-              {form.step1.title}
-            </h3>
-
-            <div>
-              <label htmlFor="fullName" className="block font-semibold">
-                {form.step1.fullName.label}
-              </label>
-              <input
-                ref={nameRef}
-                id="fullName"
-                data-field="fullName"
-                name="name"
-                autoComplete="name"
-                className={inputClass}
-                placeholder={form.step1.fullName.placeholder}
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                aria-invalid={!!errors.fullName}
-                aria-describedby={errors.fullName ? 'fullName-error' : undefined}
-              />
-              {errors.fullName && <p id="fullName-error" className="mt-1 text-sm font-medium text-red-700">{errors.fullName}</p>}
-            </div>
-
-            <div>
-              <label htmlFor="email" className="block font-semibold">
-                {form.step1.email.label}
-              </label>
-              <input
-                ref={emailRef}
-                id="email"
-                data-field="email"
-                name="email"
-                type="email"
-                inputMode="email"
-                autoComplete="email"
-                className={inputClass}
-                placeholder={form.step1.email.placeholder}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                aria-invalid={!!errors.email}
-                aria-describedby={errors.email ? 'email-error' : undefined}
-              />
-              {errors.email && <p id="email-error" className="mt-1 text-sm font-medium text-red-700">{errors.email}</p>}
-            </div>
-
-            <div>
-              <label htmlFor="phone" className="block font-semibold">
-                {form.step1.phone.label}
-              </label>
-              <input
-                ref={phoneRef}
-                id="phone"
-                data-field="phone"
-                name="tel"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                className={inputClass}
-                placeholder={form.step1.phone.placeholder}
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                aria-invalid={!!errors.phone}
-                aria-describedby={errors.phone ? 'phone-error' : 'phone-hint'}
-              />
-              {errors.phone ? (
-                <p id="phone-error" className="mt-1 text-sm font-medium text-red-700">{errors.phone}</p>
-              ) : (
-                <p id="phone-hint" className="mt-1 text-sm text-slate-500">{form.step1.phone.hint}</p>
+        {questions.map((q) => {
+          const err = errors[`q_${q.key}`]
+          const value = answers[q.key]
+          return (
+            <fieldset key={q.key} className="space-y-2" aria-describedby={err ? `${q.key}-error` : undefined}>
+              <legend className="font-semibold leading-snug">{q.label}</legend>
+              {q.type === 'text' && q.optional && <p className="text-sm text-slate-600">{form.step2.optionalHint}</p>}
+              {q.note && (
+                <p className="rounded-lg border-l-4 border-accent bg-accent/5 px-3 py-2 text-sm leading-relaxed">{q.note}</p>
               )}
-            </div>
 
-            <div className="hp-field" aria-hidden="true">
-              <label htmlFor={HONEYPOT_NAME}>Leave this field empty</label>
-              <input
-                ref={honeypotRef}
-                id={HONEYPOT_NAME}
-                name={HONEYPOT_NAME}
-                type="text"
-                tabIndex={-1}
-                autoComplete="off"
-                value={honeypot}
-                onChange={(e) => setHoneypot(e.target.value)}
-              />
-            </div>
-
-            <div>
-              <label className="flex items-start gap-3 leading-snug">
+              {q.type === 'text' ? (
                 <input
-                  type="checkbox"
-                  ref={consentRef}
-                  data-field="consent"
-                  className="mt-0.5 h-5 w-5 shrink-0 accent-ink"
-                  checked={consent}
-                  onChange={(e) => setConsent(e.target.checked)}
-                  aria-invalid={!!errors.consent}
-                  aria-describedby={errors.consent ? 'consent-error' : undefined}
-                />
-                <span className="text-sm text-slate-700">
-                  {form.step1.consent}{' '}
-                  <a href="/privacy" target="_blank" rel="noopener" className="font-semibold underline">
-                    {form.step1.consentPrivacy}
-                  </a>{' '}
-                  {form.step1.consentAnd}{' '}
-                  <a href="/terms" target="_blank" rel="noopener" className="font-semibold underline">
-                    {form.step1.consentTerms}
-                  </a>
-                  .
-                </span>
-              </label>
-              {errors.consent && <p id="consent-error" className="mt-1 text-sm font-medium text-red-700">{errors.consent}</p>}
-            </div>
-
-            <button type="submit" className={primaryButton}>
-              {form.step1.continue}
-            </button>
-          </form>
-        ) : question ? (
-          <div role="group" aria-labelledby={`${question.key}-label`}>
-            <h3
-              ref={screenHeadingRef}
-              id={`${question.key}-label`}
-              tabIndex={-1}
-              className="text-lg leading-snug font-bold focus:outline-none"
-            >
-              {question.label}
-            </h3>
-            {question.multi && <p className="mt-1 text-sm text-slate-600">{form.step2.multiHint}</p>}
-            {question.type === 'text' && question.optional && (
-              <p className="mt-1 text-sm text-slate-600">{form.step2.optionalHint}</p>
-            )}
-            {question.note && (
-              <p className="mt-3 rounded-lg border-l-4 border-accent bg-accent/5 px-3 py-2 text-sm leading-relaxed">{question.note}</p>
-            )}
-
-            {question.type === 'text' ? (
-              <form
-                noValidate
-                className="mt-3"
-                onSubmit={(ev) => {
-                  ev.preventDefault()
-                  if (isAnswered(question, answers)) goTo(screen + 1)
-                }}
-              >
-                <input
-                  data-field={question.key}
+                  data-field={`q_${q.key}`}
                   className={inputClass}
-                  placeholder={question.placeholder}
+                  placeholder={q.placeholder}
                   maxLength={300}
-                  value={typeof answers[question.key] === 'string' ? (answers[question.key] as string) : ''}
-                  onChange={(e) => setAnswers((prev) => ({ ...prev, [question.key]: e.target.value }))}
-                  aria-labelledby={`${question.key}-label`}
+                  value={typeof value === 'string' ? value : ''}
+                  onChange={(e) => setSingle(q.key, e.target.value)}
+                  aria-label={q.label}
                 />
-                <button type="submit" className={`${primaryButton} mt-4`} disabled={!isAnswered(question, answers)}>
-                  {form.step1.continue}
-                </button>
-              </form>
-            ) : (
-            <div className="mt-3 space-y-2">
-              {question.multi
-                ? question.options.map((o) => {
-                    const value = answers[question.key]
-                    const checked = Array.isArray(value) && value.includes(o.value)
-                    return (
-                      <label
-                        key={o.value}
-                        className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-[15px] leading-snug ${
-                          checked ? 'border-ink bg-ink/5' : 'border-slate-300 bg-white'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          name={question.key}
-                          value={o.value}
-                          className="h-5 w-5 shrink-0 accent-ink"
-                          checked={checked}
-                          onChange={() => toggleMulti(question.key, o.value)}
-                        />
-                        <span>{o.label}</span>
-                      </label>
-                    )
-                  })
-                : question.options.map((o) => {
-                    const selected = answers[question.key] === o.value
-                    return (
-                      <button
-                        key={o.value}
-                        type="button"
-                        aria-pressed={selected}
-                        disabled={submitting}
-                        onClick={() => chooseSingle(question, o.value, screen)}
-                        className={`flex min-h-11 w-full items-center gap-3 rounded-lg border px-3 py-2 text-left text-[15px] leading-snug focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                          selected ? 'border-ink bg-ink/5' : 'border-slate-300 bg-white'
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
-                            selected ? 'border-ink' : 'border-slate-400'
-                          }`}
-                        >
-                          {selected && <span className="h-2.5 w-2.5 rounded-full bg-ink" />}
-                        </span>
-                        <span>{o.label}</span>
-                      </button>
-                    )
-                  })}
-            </div>
-            )}
+              ) : (
+                q.options.map((o, i) => {
+                  const checked = q.multi ? Array.isArray(value) && value.includes(o.value) : value === o.value
+                  return (
+                    <label
+                      key={o.value}
+                      className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-[15px] leading-snug ${
+                        checked ? 'border-ink bg-ink/5 font-semibold' : 'border-slate-300 bg-white'
+                      }`}
+                    >
+                      <input
+                        type={q.multi ? 'checkbox' : 'radio'}
+                        name={q.key}
+                        value={o.value}
+                        data-field={i === 0 ? `q_${q.key}` : undefined}
+                        className="h-5 w-5 shrink-0 accent-ink"
+                        checked={checked}
+                        onChange={() => (q.multi ? toggleMulti(q.key, o.value) : setSingle(q.key, o.value))}
+                      />
+                      <span>{o.label}</span>
+                    </label>
+                  )
+                })
+              )}
+              {err && <p id={`${q.key}-error`} className={errorClass}>{err}</p>}
+            </fieldset>
+          )
+        })}
 
-            {question.multi && (
-              <button
-                type="button"
-                className={`${primaryButton} mt-4`}
-                disabled={!isAnswered(question, answers)}
-                onClick={() => goTo(screen + 1)}
-              >
-                {form.step1.continue}
-              </button>
-            )}
+        <div>
+          <label className="flex items-start gap-3 leading-snug">
+            <input
+              type="checkbox"
+              ref={consentRef}
+              data-field="consent"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-ink"
+              checked={consent}
+              onChange={(e) => setConsent(e.target.checked)}
+              aria-invalid={!!errors.consent}
+              aria-describedby={errors.consent ? 'consent-error' : undefined}
+            />
+            <span className="text-sm text-slate-700">
+              {form.step1.consent}{' '}
+              <a href="/privacy" target="_blank" rel="noopener" className="font-semibold underline">
+                {form.step1.consentPrivacy}
+              </a>{' '}
+              {form.step1.consentAnd}{' '}
+              <a href="/terms" target="_blank" rel="noopener" className="font-semibold underline">
+                {form.step1.consentTerms}
+              </a>
+              .
+            </span>
+          </label>
+          {errors.consent && <p id="consent-error" className={errorClass}>{errors.consent}</p>}
+        </div>
 
-            {screen === LAST_SCREEN && status === 'error' && (
-              <div className="mt-4 space-y-3" role="alert">
-                <p className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-800">{form.retry}</p>
-                <button type="button" className={primaryButton} onClick={() => void submit(answers)}>
-                  {form.step2.submit}
-                </button>
-              </div>
-            )}
-          </div>
-        ) : null}
-      </div>
+        {status === 'error' && (
+          <p className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-800" role="alert">
+            {form.retry}
+          </p>
+        )}
+
+        <button type="submit" className={primaryButton} disabled={submitting}>
+          {form.step2.submit}
+        </button>
+      </form>
 
       {submitting && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-white/90" role="status">

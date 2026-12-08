@@ -94,6 +94,7 @@ export const form = {
     email: 'Enter a valid email address',
     phone: 'Enter a valid Nigerian phone number, for example 0803 000 0000',
     consent: 'Tick this box to continue',
+    choice: 'Choose one option',
   },
   retry:
     'We could not complete your registration just now. Check your connection and tap Reserve my spot again. Your answers are still here.',
@@ -135,7 +136,7 @@ export const questions: Question[] = [
   },
   {
     key: 'festive_strategy',
-    label: 'What strategy do you use to trade during the festive season?',
+    label: 'What strategy do you use to trade during the festive season? (Optional)',
     multi: false,
     type: 'text',
     optional: true,
